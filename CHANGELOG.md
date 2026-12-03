@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.4] - 2026-12-03
+
+### Fixed
+
+- Seeking is now rejected while a stop request is still in flight to the audio
+  worker, so a seek right after stopping cannot overwrite the playback position
+  or leave a stale seek target.
+- MP3 playback and metadata scanning now accept up to four stacked leading
+  ID3v2 tags and up to 16 KiB of zero padding before the first MPEG Layer III
+  frame, including stacked ID3v2.4 tags with footers.
+- Session log write warnings on stderr now escape and bound the log path and
+  the OS error reason separately, so long or backslash-heavy paths cannot
+  truncate the error reason or emit raw terminal control bytes.
+
+### Changed
+
+- Replaced `clap` with a small hand-written `args_os()` parser and dispatched
+  metadata parsing directly to FLAC, MP3, Ogg Vorbis, and WAV, reducing the
+  stripped Linux release binary from 3.3 MiB to 3.0 MiB while keeping
+  PipeWire and ALSA real-time scheduling unchanged.
+- Unsupported audio containers renamed to a scanned extension (such as Opus
+  renamed to `.ogg`) and ID3v2-prefixed MP3 files exceeding the prefix limits
+  now report a bounded metadata warning during scanning instead of masking
+  files playback will refuse.
+- Reused the decoder helper's PCM receive buffer across blocks and flushed
+  decaying spectrum biquad filter states below `1e-30` to zero.
+
 ## [1.4.3] - 2026-11-22
 
 ### Fixed

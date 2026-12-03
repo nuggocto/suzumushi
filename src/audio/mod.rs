@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use crate::errors::{AppError, AppResult};
 
+pub(crate) use decoder::{StackedId3Footer, id3_mp3_prefix};
 pub(crate) use file::open_verified_media;
 use spectrum::SpectrumLane;
 pub(crate) use spectrum::{AudioSpectrum, SPECTRUM_BANDS};

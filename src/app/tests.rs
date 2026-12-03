@@ -1133,6 +1133,46 @@ fn stop_sent_before_acknowledgement_is_not_overridden() {
 }
 
 #[test]
+fn seek_after_unacknowledged_stop_is_rejected() {
+    let mut app = app_playing_three_distinct_tracks();
+    app.audio_position(AudioPosition {
+        generation: 1,
+        timeline_revision: 2,
+        position: Duration::from_secs(20),
+        duration: Some(Duration::from_secs(90)),
+    });
+    let (playback_generation, queue_instance) =
+        app.current_track_token().expect("current track token");
+    assert!(matches!(
+        app.apply(AppAction::Stop),
+        Some(PlaybackIntent::Stop { generation: 1 })
+    ));
+
+    assert!(
+        app.apply(AppAction::SeekRelative {
+            forward: true,
+            distance: Duration::from_secs(5),
+        })
+        .is_none(),
+        "relative seek after unacknowledged Stop must be rejected"
+    );
+    assert_eq!(app.playback.seek_target, None);
+    assert_eq!(app.playback.position, Duration::from_secs(20));
+
+    assert!(
+        app.apply(AppAction::SeekAbsolute {
+            playback_generation,
+            queue_instance,
+            position: Duration::from_secs(40),
+        })
+        .is_none(),
+        "absolute seek after unacknowledged Stop must be rejected"
+    );
+    assert_eq!(app.playback.seek_target, None);
+    assert_eq!(app.playback.position, Duration::from_secs(20));
+}
+
+#[test]
 fn previous_after_removing_the_playing_tail_returns_to_its_predecessor() {
     let mut app = app_playing_three_distinct_tracks();
     loaded(app.apply(AppAction::Next));

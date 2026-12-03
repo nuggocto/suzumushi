@@ -9,6 +9,7 @@
 use std::fmt::{self, Write as _};
 use std::fs::File;
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,6 +18,7 @@ use rustix::fd::AsFd;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::process::getuid;
 
+use crate::display::terminal_safe;
 use crate::errors::{AppError, AppResult};
 
 const CURRENT_LOG: &str = "suzumushi.log";
@@ -25,6 +27,8 @@ const ARCHIVE_LOG: &str = "suzumushi.log.1";
 const RETIRED_ARCHIVES: [&str; 3] = ["suzumushi.log.2", "suzumushi.log.3", "suzumushi.log.4"];
 const MAX_FILE_BYTES: u64 = 1_048_576;
 const MAX_MESSAGE_BYTES: usize = 4_096;
+const MAX_FAILURE_PATH_BYTES: usize = 1_024;
+const MAX_FAILURE_REASON_BYTES: usize = 1_024;
 
 static LOG: Mutex<Option<Logger>> = Mutex::new(None);
 
@@ -76,14 +80,17 @@ impl LoggingGuard {
         let logger = LOG.lock().unwrap_or_else(PoisonError::into_inner).take();
         std::mem::forget(self);
         logger.and_then(|logger| {
-            logger.failure.map(|error| {
-                format!(
-                    "could not write {}: {error}",
-                    logger.directory_path.join(CURRENT_LOG).display()
-                )
-            })
+            logger
+                .failure
+                .map(|error| format_write_failure(&logger.directory_path.join(CURRENT_LOG), &error))
         })
     }
+}
+
+fn format_write_failure(path: &Path, error: &io::Error) -> String {
+    let safe_path = terminal_safe(path.as_os_str().as_bytes(), MAX_FAILURE_PATH_BYTES);
+    let safe_reason = terminal_safe(error.to_string().as_bytes(), MAX_FAILURE_REASON_BYTES);
+    format!("could not write {safe_path}: {safe_reason}")
 }
 
 impl Drop for LoggingGuard {
@@ -265,10 +272,12 @@ const fn civil_from_days(days: u64) -> (u64, u64, u64) {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use super::{Level, Logger, civil_from_days, format_record};
+    use super::{Level, Logger, civil_from_days, format_record, format_write_failure};
 
     fn at(seconds: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(seconds)
@@ -327,5 +336,22 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn write_failure_preserves_os_error_reason_after_long_escaped_path() {
+        let long_path = PathBuf::from(format!("/tmp/{}/logs/suzumushi.log", r"a\b".repeat(800)));
+        let error = io::Error::other("File too large");
+        let message = format_write_failure(&long_path, &error);
+
+        assert!(message.starts_with("could not write "), "{message}");
+        assert!(
+            message.ends_with(": File too large"),
+            "OS error reason must survive path bounding: {message}"
+        );
+        assert!(
+            !message.bytes().any(|byte| byte < 0x20 || byte == 0x7f),
+            "formatted failure must stay terminal-safe"
+        );
     }
 }

@@ -513,15 +513,22 @@ impl AppState {
         })
     }
 
+    fn is_seekable(&self) -> bool {
+        matches!(
+            self.playback.status,
+            PlaybackStatus::Playing | PlaybackStatus::Paused
+        ) && matches!(
+            self.requested_status(),
+            PlaybackStatus::Playing | PlaybackStatus::Paused
+        )
+    }
+
     pub(super) fn seek_relative(
         &mut self,
         forward: bool,
         distance: Duration,
     ) -> Option<PlaybackIntent> {
-        if !matches!(
-            self.playback.status,
-            PlaybackStatus::Playing | PlaybackStatus::Paused
-        ) {
+        if !self.is_seekable() {
             self.set_status("Nothing seekable is playing");
             return None;
         }
@@ -568,10 +575,7 @@ impl AppState {
         if self.current_track_token() != Some((playback_generation, queue_instance)) {
             return None;
         }
-        if !matches!(
-            self.playback.status,
-            PlaybackStatus::Playing | PlaybackStatus::Paused
-        ) {
+        if !self.is_seekable() {
             return None;
         }
         if self

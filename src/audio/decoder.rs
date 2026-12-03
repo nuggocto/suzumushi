@@ -34,6 +34,8 @@ const PANIC_EXIT_CODE: i32 = 101;
 const MAX_CONSECUTIVE_DECODE_ERRORS: usize = 32;
 const MAX_FLAC_METADATA_BLOCKS: usize = 1_024;
 const MAX_WAV_HEADER_CHUNKS: usize = 1_024;
+const MAX_LEADING_ID3_TAGS: usize = 4;
+const MAX_POST_ID3_PADDING: u64 = 16_384;
 const HELPER_NO_PROGRESS: Duration = Duration::from_secs(3);
 const FUZZ_SAMPLE_LIMIT: u64 = 1_000_000;
 const UNKNOWN_DURATION_MICROS: u64 = u64::MAX;
@@ -193,6 +195,7 @@ fn read_protocol_inner(
         }))
         .map_err(|_| "decoder consumer stopped".to_owned())?;
 
+    let mut bytes = Vec::new();
     loop {
         let mut length = [0_u8; 4];
         read_exact_with_progress(stdout, &mut length, timeout)?;
@@ -216,10 +219,12 @@ fn read_protocol_inner(
         let byte_count = sample_count
             .checked_mul(size_of::<f32>())
             .ok_or_else(|| "decoder PCM block length overflow".to_owned())?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(byte_count)
-            .map_err(|error| format!("cannot reserve decoder PCM block: {error}"))?;
+        bytes.clear();
+        if bytes.capacity() < byte_count {
+            bytes
+                .try_reserve_exact(byte_count)
+                .map_err(|error| format!("cannot reserve decoder PCM block: {error}"))?;
+        }
         bytes.resize(byte_count, 0);
         read_exact_with_progress(stdout, &mut bytes, timeout)?;
         let mut samples = Vec::new();
@@ -362,19 +367,11 @@ impl<S: MediaSource> PlaybackSource<S> {
             .take(12)
             .read_to_end(&mut prefix)
             .map_err(|error| format!("cannot inspect audio source: {error}"))?;
-        let id3_len = id3v2_prefix_len(&prefix, inner.byte_len())?;
-        let (container, data_offset) = if let Some(offset) = id3_len {
-            inner
-                .seek(SeekFrom::Start(offset))
-                .map_err(|error| format!("cannot skip ID3 data: {error}"))?;
-            let mut header = [0_u8; 4];
-            inner
-                .read_exact(&mut header)
-                .map_err(|error| format!("cannot read MPEG audio header: {error}"))?;
-            if !looks_like_mp3_header(&header) {
-                return Err("ID3 data is not followed by an MPEG Layer III frame".into());
-            }
-            (AudioContainer::Mp3, offset)
+        let source_len = inner.byte_len();
+        let id3_len = id3v2_tag_span(&prefix, source_len)?;
+        let (container, data_offset) = if let Some((first_offset, _)) = id3_len {
+            let prefix_info = skip_leading_id3_and_padding(&mut inner, first_offset, source_len)?;
+            (AudioContainer::Mp3, prefix_info.audio_offset)
         } else if prefix.starts_with(b"fLaC") {
             (AudioContainer::Flac, 0)
         } else if prefix.starts_with(b"OggS") {
@@ -484,7 +481,138 @@ fn validate_wav_channels(source: &mut (impl Read + Seek)) -> Result<(), String> 
     ))
 }
 
-fn id3v2_prefix_len(prefix: &[u8], source_len: Option<u64>) -> Result<Option<u64>, String> {
+/// Physical offsets of one stacked `ID3v2.4` tag's footer (for tags after the
+/// first leading tag).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct StackedId3Footer {
+    /// Physical offset of the tag header's flags byte (`tag_start + 5`).
+    pub(crate) flags_offset: u64,
+    /// Physical start of the 10-byte `3DI...` footer.
+    pub(crate) footer_start: u64,
+}
+
+/// Validated `ID3v2` prefix layout for an MPEG Layer III stream.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct Id3Mp3Prefix {
+    pub(crate) audio_offset: u64,
+    /// Footers on stacked `ID3v2.4` tags after the first tag (at most three).
+    pub(crate) stacked_footers: Vec<StackedId3Footer>,
+}
+
+/// Returns the validated `ID3v2` prefix layout when `source` starts with one to
+/// four stacked `ID3v2` tags and at most 16 KiB of zero padding followed by an
+/// MPEG Layer III frame. Returns `Ok(None)` when `source` does not begin with
+/// an `ID3v2` header, and `Err` when an `ID3v2` prefix is malformed or does not
+/// lead to an MPEG Layer III frame.
+pub(crate) fn id3_mp3_prefix(
+    source: &mut (impl Read + Seek),
+    source_len: Option<u64>,
+) -> Result<Option<Id3Mp3Prefix>, String> {
+    source
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| format!("cannot rewind audio source: {error}"))?;
+    let mut prefix = [0_u8; 10];
+    let read_len = read_prefix(source, &mut prefix)
+        .map_err(|error| format!("cannot inspect audio source: {error}"))?;
+    let Some((first_offset, _)) = id3v2_tag_span(&prefix[..read_len], source_len)? else {
+        return Ok(None);
+    };
+    skip_leading_id3_and_padding(source, first_offset, source_len).map(Some)
+}
+
+fn skip_leading_id3_and_padding(
+    source: &mut (impl Read + Seek),
+    first_offset: u64,
+    source_len: Option<u64>,
+) -> Result<Id3Mp3Prefix, String> {
+    let mut offset = first_offset;
+    let mut stacked_footers = Vec::new();
+    for _ in 1..MAX_LEADING_ID3_TAGS {
+        source
+            .seek(SeekFrom::Start(offset))
+            .map_err(|error| format!("cannot skip ID3 data: {error}"))?;
+        let mut next_header = [0_u8; 10];
+        let read_len = read_prefix(source, &mut next_header)
+            .map_err(|error| format!("cannot inspect audio source after ID3: {error}"))?;
+        let remaining = source_len.map(|length| length.saturating_sub(offset));
+        let Some((next_len, has_footer)) = id3v2_tag_span(&next_header[..read_len], remaining)?
+        else {
+            break;
+        };
+        let next_end = offset
+            .checked_add(next_len)
+            .ok_or_else(|| "ID3 size overflow".to_owned())?;
+        if has_footer {
+            stacked_footers.push(StackedId3Footer {
+                flags_offset: offset + 5,
+                footer_start: next_end - 10,
+            });
+        }
+        offset = next_end;
+    }
+    if source_len.is_some_and(|length| offset > length) {
+        return Err("ID3 tag extends beyond the audio source".into());
+    }
+    let audio_offset = skip_post_id3_zero_padding(source, offset)?;
+    source
+        .seek(SeekFrom::Start(audio_offset))
+        .map_err(|error| format!("cannot skip ID3 data: {error}"))?;
+    let mut header = [0_u8; 4];
+    source
+        .read_exact(&mut header)
+        .map_err(|error| format!("cannot read MPEG audio header: {error}"))?;
+    if !looks_like_mp3_header(&header) {
+        return Err("ID3 data is not followed by an MPEG Layer III frame".into());
+    }
+    Ok(Id3Mp3Prefix {
+        audio_offset,
+        stacked_footers,
+    })
+}
+
+fn read_prefix(source: &mut impl Read, buffer: &mut [u8]) -> std::io::Result<usize> {
+    let mut total = 0;
+    while total < buffer.len() {
+        match source.read(&mut buffer[total..]) {
+            Ok(0) => break,
+            Ok(read) => total += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(total)
+}
+
+fn skip_post_id3_zero_padding(source: &mut (impl Read + Seek), start: u64) -> Result<u64, String> {
+    source
+        .seek(SeekFrom::Start(start))
+        .map_err(|error| format!("cannot skip ID3 data: {error}"))?;
+    let mut probe = [0_u8; 4_096];
+    let mut skipped = 0_u64;
+    while skipped < MAX_POST_ID3_PADDING {
+        let max_read = usize::try_from(MAX_POST_ID3_PADDING - skipped)
+            .unwrap_or(probe.len())
+            .min(probe.len());
+        let read = match source.read(&mut probe[..max_read]) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("cannot read MPEG audio header: {error}")),
+        };
+        if let Some(non_zero) = probe[..read].iter().position(|byte| *byte != 0) {
+            return start
+                .checked_add(skipped)
+                .and_then(|value| value.checked_add(non_zero as u64))
+                .ok_or_else(|| "ID3 padding offset overflow".to_owned());
+        }
+        skipped += read as u64;
+    }
+    start
+        .checked_add(skipped)
+        .ok_or_else(|| "ID3 padding offset overflow".to_owned())
+}
+
+fn id3v2_tag_span(prefix: &[u8], source_len: Option<u64>) -> Result<Option<(u64, bool)>, String> {
     if !prefix.starts_with(b"ID3") {
         return Ok(None);
     }
@@ -500,7 +628,8 @@ fn id3v2_prefix_len(prefix: &[u8], source_len: Option<u64>) -> Result<Option<u64
     let body_len = header[6..10]
         .iter()
         .fold(0_u64, |value, byte| (value << 7) | u64::from(*byte));
-    let footer_len = u64::from(header[3] == 4 && header[5] & 0x10 != 0) * 10;
+    let has_footer = header[3] == 4 && header[5] & 0x10 != 0;
+    let footer_len = u64::from(has_footer) * 10;
     let tag_len = 10_u64
         .checked_add(body_len)
         .and_then(|value| value.checked_add(footer_len))
@@ -508,7 +637,7 @@ fn id3v2_prefix_len(prefix: &[u8], source_len: Option<u64>) -> Result<Option<u64
     if source_len.is_some_and(|length| tag_len > length) {
         return Err("ID3 tag extends beyond the audio source".into());
     }
-    Ok(Some(tag_len))
+    Ok(Some((tag_len, has_footer)))
 }
 
 fn looks_like_mp3_header(prefix: &[u8]) -> bool {
@@ -1263,7 +1392,7 @@ mod tests {
         // tone.mp3 starts with a 45-byte ID3v2.4 tag followed by one 384-byte LAME Info frame.
         // Stripping both leaves pure CBR MPEG-1 Layer III audio frames so the demuxer derives
         // duration and seek positions from byte length.
-        let id3_len = super::id3v2_prefix_len(&fixture[..12], Some(fixture.len() as u64))
+        let (id3_len, _) = super::id3v2_tag_span(&fixture[..12], Some(fixture.len() as u64))
             .expect("valid ID3 header")
             .expect("fixture has ID3 prefix");
         let audio_start = usize::try_from(id3_len).expect("small fixture") + 384;
@@ -1360,5 +1489,70 @@ mod tests {
             before_start.is_err(),
             "seeking into the hidden ID3 tag must be rejected"
         );
+    }
+
+    #[test]
+    fn stacked_id3v2_tags_and_post_id3_zero_padding_decode_cleanly() {
+        let untagged = cbr_mp3_without_xing_header();
+        let mut untagged_full = CollectSink::default();
+        decode_source(
+            Cursor::new(untagged.clone()),
+            &mut untagged_full,
+            None,
+            Duration::ZERO,
+        )
+        .expect("decode untagged CBR MP3");
+
+        // Four stacked ID3v2 tags followed by exact 16 KiB of zero padding.
+        let mut padded = vec![0_u8; 16_384];
+        padded.extend_from_slice(&untagged);
+        for body_len in [128, 64, 32, 16] {
+            padded = prepend_id3v2_padding(&padded, body_len);
+        }
+
+        let mut stacked_full = CollectSink::default();
+        decode_source(Cursor::new(padded), &mut stacked_full, None, Duration::ZERO)
+            .expect("decode MP3 with four stacked ID3v2 tags and 16 KiB zero padding");
+        assert_eq!(stacked_full.format, untagged_full.format);
+        assert_eq!(stacked_full.duration, untagged_full.duration);
+        assert_eq!(stacked_full.samples, untagged_full.samples);
+    }
+
+    #[test]
+    fn excessive_post_id3_padding_garbage_or_too_many_id3_tags_are_rejected() {
+        let untagged = cbr_mp3_without_xing_header();
+
+        // 16 KiB + 1 byte of zero padding exceeds the bound.
+        let mut too_much_padding = vec![0_u8; 16_385];
+        too_much_padding.extend_from_slice(&untagged);
+        let too_much_padding = prepend_id3v2_padding(&too_much_padding, 16);
+        let mut sink = CollectSink::default();
+        let error = decode_source(
+            Cursor::new(too_much_padding),
+            &mut sink,
+            None,
+            Duration::ZERO,
+        )
+        .expect_err("over-limit zero padding must be rejected");
+        assert!(error.contains("MPEG Layer III frame"), "{error}");
+
+        // Non-zero garbage after ID3v2 is rejected.
+        let mut garbage = vec![0_u8, 0_u8, 0x42, 0x00];
+        garbage.extend_from_slice(&untagged);
+        let garbage = prepend_id3v2_padding(&garbage, 16);
+        let mut sink = CollectSink::default();
+        let error = decode_source(Cursor::new(garbage), &mut sink, None, Duration::ZERO)
+            .expect_err("non-zero garbage after ID3v2 must be rejected");
+        assert!(error.contains("MPEG Layer III frame"), "{error}");
+
+        // Five stacked ID3v2 tags exceed the four-tag limit.
+        let mut five_tags = untagged;
+        for _ in 0..5 {
+            five_tags = prepend_id3v2_padding(&five_tags, 16);
+        }
+        let mut sink = CollectSink::default();
+        let error = decode_source(Cursor::new(five_tags), &mut sink, None, Duration::ZERO)
+            .expect_err("five stacked ID3v2 tags must be rejected");
+        assert!(error.contains("MPEG Layer III frame"), "{error}");
     }
 }

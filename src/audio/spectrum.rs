@@ -26,6 +26,8 @@ const ATTACK: f64 = 0.85;
 const RELEASE: f64 = 0.45;
 /// About a third of an octave per band, with overlap between neighbors.
 const FILTER_Q: f64 = 3.2;
+/// Flushes decaying biquad filter states before they reach subnormal exponents.
+const DENORMAL_FLUSH_THRESHOLD: f64 = 1e-30;
 const BANDS_PER_WORD: usize = 8;
 const LANE_WORDS: usize = SPECTRUM_BANDS / BANDS_PER_WORD;
 // 1,024 is exactly representable, so the conversion cannot lose precision.
@@ -186,6 +188,12 @@ impl SpectrumAnalyzer {
             *db = 20.0f64.mul_add(amplitude.max(f64::MIN_POSITIVE).log10(), band.tilt_db);
             for channel in &mut band.channels[..analyzed_channels] {
                 channel.energy = 0.0;
+                if channel.delay_one.abs() < DENORMAL_FLUSH_THRESHOLD {
+                    channel.delay_one = 0.0;
+                }
+                if channel.delay_two.abs() < DENORMAL_FLUSH_THRESHOLD {
+                    channel.delay_two = 0.0;
+                }
             }
         }
         let loudest = decibels.iter().copied().fold(SILENCE_DB, f64::max);
