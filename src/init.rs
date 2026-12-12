@@ -2,11 +2,10 @@
 
 //! Secure, idempotent root initialization.
 
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::fd::AsRawFd;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{Dir, Mode, OFlags};
@@ -70,30 +69,22 @@ pub fn initialize(path: &Path) -> AppResult<RootPaths> {
 }
 
 fn open_or_create_root(path: &Path) -> AppResult<OwnedFd> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err(AppError::InitRefused {
-                    path: path.to_path_buf(),
-                    reason: "destination must be a real directory, not a symlink".into(),
-                });
-            }
-            let fd = rustix::fs::open(
-                path,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(|error| AppError::io("open root", path, error.into()))?;
+    match crate::paths::open_root(path) {
+        Ok(fd) => {
             reject_unrelated_contents(&fd, path)?;
             Ok(fd)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => create_root(path),
-        Err(error) => Err(AppError::io("inspect destination", path, error)),
+        Err(rustix::io::Errno::NOENT) => create_root(path),
+        Err(rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP) => Err(AppError::InitRefused {
+            path: path.to_path_buf(),
+            reason: "destination must be a real directory, not a symlink".into(),
+        }),
+        Err(error) => Err(AppError::io("open root", path, error.into())),
     }
 }
 
 fn create_root(path: &Path) -> AppResult<OwnedFd> {
-    let name = final_normal_component(path).ok_or_else(|| AppError::InitRefused {
+    let name = path.file_name().ok_or_else(|| AppError::InitRefused {
         path: path.to_path_buf(),
         reason: "destination must have one normal final path component".into(),
     })?;
@@ -101,36 +92,22 @@ fn create_root(path: &Path) -> AppResult<OwnedFd> {
         .parent()
         .filter(|value| !value.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let parent_metadata = fs::symlink_metadata(parent)
-        .map_err(|error| AppError::io("inspect parent", parent, error))?;
-    if parent_metadata.file_type().is_symlink() || !parent_metadata.is_dir() {
-        return Err(AppError::InitRefused {
+    let parent_file = crate::paths::open_root(parent).map_err(|error| match error {
+        rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP => AppError::InitRefused {
             path: path.to_path_buf(),
             reason: "destination parent must be an existing real directory".into(),
-        });
-    }
-    let parent_file = rustix::fs::open(
-        parent,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|error| AppError::io("open parent", parent, error.into()))?;
-    rustix::fs::mkdirat(&parent_file, &name, Mode::from_raw_mode(0o755))
+        },
+        _ => AppError::io("open parent", parent, error.into()),
+    })?;
+    rustix::fs::mkdirat(&parent_file, name, Mode::from_raw_mode(0o755))
         .map_err(|error| AppError::io("create root", path, error.into()))?;
     rustix::fs::openat(
         &parent_file,
-        &name,
+        name,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .map_err(|error| AppError::io("open new root", path, error.into()))
-}
-
-fn final_normal_component(path: &Path) -> Option<OsString> {
-    match path.components().next_back()? {
-        Component::Normal(name) => Some(name.to_os_string()),
-        _ => None,
-    }
 }
 
 fn reject_unrelated_contents(fd: &OwnedFd, path: &Path) -> AppResult<()> {

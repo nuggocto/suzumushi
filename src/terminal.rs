@@ -298,7 +298,7 @@ impl StateSynchronizer {
     fn active(app: &AppState) -> Self {
         Self {
             mode: CheckpointMode::Active {
-                written: (app.session_identity(), app.session_position()),
+                written: app.session_checkpoint(),
                 last_write: Duration::ZERO,
             },
         }
@@ -318,7 +318,7 @@ impl StateSynchronizer {
         store: &mut crate::state::StateStore,
         now: Duration,
     ) -> AppResult<()> {
-        let checkpoint = (app.session_identity(), app.session_position());
+        let checkpoint = app.session_checkpoint();
         let due = match self.mode {
             CheckpointMode::Preserved {
                 initial_queue_generation,
@@ -342,7 +342,7 @@ impl StateSynchronizer {
     }
 
     fn flush(&mut self, app: &AppState, store: &mut crate::state::StateStore) -> AppResult<()> {
-        let checkpoint = (app.session_identity(), app.session_position());
+        let checkpoint = app.session_checkpoint();
         let due = match self.mode {
             CheckpointMode::Preserved {
                 initial_queue_generation,

@@ -19,8 +19,10 @@ Releases before 1.1.0 linked only ALSA.
 
 The release operator must start from a clean commit on `shrek` whose version,
 changelog, and documentation agree. Run `mise run ci`, the local installation
-QA, and the release archive QA before pushing the commit. Wait for CI on that
-exact pushed commit to pass.
+QA, and the release archive QA before pushing the commit. If the record format,
+tag extraction, normalization, or parser dependencies change, review and bump
+the metadata cache revision in `src/metadata_cache.rs` as needed. Wait for CI
+on that exact pushed commit to pass.
 
 Create and push one annotated `v<version>` tag. Never move or reuse a release
 tag. If a candidate is wrong, fix the source and publish the next candidate.
@@ -51,9 +53,9 @@ workflow refuses to overwrite existing archive or checksum files.
 
 suzumushi.org serves a byte-for-byte copy of the latest release's `install.sh`.
 After each release, copy it into the website's `public/install.sh`, then update
-the version, release links, and both checksums in its `src/data/site.ts`. The
-website build refuses an `install.sh` whose SHA-256, version, or archive
-checksum differs from `site.ts`.
+the version and both checksums in its `src/data/site.ts`. Release links follow
+that version. The website build refuses an `install.sh` whose SHA-256, version,
+or archive checksum differs from `site.ts`.
 
 If only publication fails after the build job succeeds, download that run's
 named artifact, verify it locally, and publish those exact files from a clean

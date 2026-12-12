@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.5] - 2026-12-12
+
+### Fixed
+
+- Reject symlink roots even when the path ends in a slash or `/.`.
+- Resume from the beginning when a replacement track ends at or before the
+  saved position.
+- Rewind the saved position when stopping immediately before quitting or
+  after a playback error.
+- Keep scanning with a warning if the metadata helper's output thread cannot
+  start.
+
+### Changed
+
+- Reuse cached tags across releases with compatible metadata parsers. Scans
+  reuse the verified file identity and a buffer for writing cache records.
+- Update Serde to 1.0.230 to replace the withdrawn 1.0.229 packages.
+
+### Security
+
+- Update `serde_json` to 1.0.157 to address RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650, and RUSTSEC-2026-0659.
+
 ## [1.4.4] - 2026-12-03
 
 ### Fixed

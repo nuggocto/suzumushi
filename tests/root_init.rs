@@ -90,6 +90,42 @@ fn init_refuses_symlinks_unrelated_contents_and_exposed_private_storage() {
 }
 
 #[test]
+fn trailing_separators_cannot_turn_a_symlink_into_a_root() {
+    let temp = TempDir::new().expect("temporary directory");
+    let real = temp.path().join("real");
+    fs::create_dir(&real).expect("create target");
+    symlink(&real, temp.path().join("link")).expect("link root");
+    let spellings = ["link/", "link//", "link/.", "link/././/"];
+    for name in spellings {
+        let path = temp.path().join(name);
+        assert!(
+            matches!(initialize(&path), Err(AppError::InitRefused { .. })),
+            "{name}"
+        );
+        assert!(RootWriterLease::acquire(&path).is_err(), "{name}");
+        assert!(config::load(&path).is_err(), "{name}");
+    }
+    assert!(initialize(&temp.path().join("link/./new")).is_err());
+    assert_eq!(fs::read_dir(&real).expect("inspect target").count(), 0);
+
+    initialize(&temp.path().join("real/./")).expect("real directory");
+    for name in spellings {
+        let path = temp.path().join(name);
+        assert!(
+            discover_root_from(Some(&path), None, temp.path()).is_err(),
+            "{name}"
+        );
+        assert!(
+            discover_root_from(None, Some(&path), temp.path()).is_err(),
+            "{name}"
+        );
+    }
+    let selected = discover_root_from(Some(&temp.path().join("real//.")), None, temp.path())
+        .expect("trailing separators on a real directory");
+    assert_eq!(selected.path, real);
+}
+
+#[test]
 fn nested_directory_failure_reports_its_exact_path() {
     let temp = TempDir::new().expect("temporary directory");
     let root = temp.path().join("root");

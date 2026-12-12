@@ -326,12 +326,8 @@ fn remove_retired_fields(document: &mut toml::Table) {
 /// Returns compiled defaults when the file is absent. Returns an error when an
 /// existing file cannot be opened safely or does not parse.
 pub fn load(root: &Path) -> AppResult<Config> {
-    let root_file = rustix::fs::open(
-        root,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|error| AppError::io("open config root", root, error.into()))?;
+    let root_file = crate::paths::open_root(root)
+        .map_err(|error| AppError::io("open config root", root, error.into()))?;
     load_from(&root_file, root)
 }
 

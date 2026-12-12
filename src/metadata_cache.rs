@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::fd::BorrowedFd;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -16,8 +15,9 @@ use crate::model::TrackTags;
 use crate::state::StateStore;
 
 const CACHE_FILE: &str = "metadata.jsonl";
-// A release may change parser behavior even when the on-disk record shape is unchanged.
-const HEADER: &str = concat!("suzumushi-metadata-v1-", env!("CARGO_PKG_VERSION"), "\n");
+// Record format and parser revision. Keep 1.4.4 caches valid across unrelated
+// releases. Bump the revision when parsing or tag normalization changes.
+const HEADER: &str = "suzumushi-metadata-v1-1.4.4\n";
 /// Matches the scanner's file limit. The tag text and encoded file have
 /// separate byte limits.
 const MAX_ENTRIES: usize = 50_000;
@@ -47,15 +47,18 @@ struct Identity {
 
 impl Identity {
     fn read(file: &File) -> io::Result<Self> {
-        let stat = file.metadata()?;
+        Self::from_stat(&rustix::fs::fstat(file)?)
+    }
+
+    fn from_stat(stat: &rustix::fs::Stat) -> io::Result<Self> {
         Ok(Self {
-            device: stat.dev(),
-            inode: stat.ino(),
-            size: stat.size(),
-            modified_seconds: stat.mtime(),
-            modified_nanoseconds: stat.mtime_nsec(),
-            changed_seconds: stat.ctime(),
-            changed_nanoseconds: stat.ctime_nsec(),
+            device: stat.st_dev,
+            inode: stat.st_ino,
+            size: stat.st_size.try_into().map_err(io::Error::other)?,
+            modified_seconds: stat.st_mtime,
+            modified_nanoseconds: stat.st_mtime_nsec.try_into().map_err(io::Error::other)?,
+            changed_seconds: stat.st_ctime,
+            changed_nanoseconds: stat.st_ctime_nsec.try_into().map_err(io::Error::other)?,
         })
     }
 }
@@ -206,6 +209,15 @@ impl CachedMetadataReader {
         if let Some(tags) = self.hit(&identity) {
             return Ok(tags);
         }
+        self.parse(file, identity, reader)
+    }
+
+    fn parse(
+        &mut self,
+        file: &File,
+        identity: Identity,
+        reader: &mut impl MetadataReader,
+    ) -> Result<TrackTags, String> {
         let tags = reader.read(file)?;
         // A file edited during parsing must not seed a reusable cache entry.
         if Identity::read(file).is_ok_and(|after| after == identity) {
@@ -238,15 +250,20 @@ impl CachedMetadataReader {
                 crate::errors::AppError::Resource(format!("cannot reserve metadata cache: {error}"))
             })?;
         bytes.extend_from_slice(HEADER.as_bytes());
+        let mut line = Vec::new();
         for (identity, cached) in &self.entries {
             if !cached.retained {
                 continue;
             }
             // Borrow the tags so serialization does not clone the retained cache.
-            let line = serde_json::to_vec(&BorrowedRecord {
-                identity,
-                tags: &cached.tags,
-            })
+            line.clear();
+            serde_json::to_writer(
+                &mut line,
+                &BorrowedRecord {
+                    identity,
+                    tags: &cached.tags,
+                },
+            )
             .map_err(|error| crate::errors::AppError::Resource(error.to_string()))?;
             if line.len() + 1 > MAX_RECORD_BYTES || bytes.len() + line.len() + 1 > MAX_CACHE_BYTES {
                 continue;
@@ -302,6 +319,15 @@ impl MetadataReader for CachedMetadataReader {
         self.hit(&identity)
     }
 
+    fn cached_at(&mut self, _file: &File, stat: &rustix::fs::Stat) -> Option<TrackTags> {
+        self.hit(&Identity::from_stat(stat).ok()?)
+    }
+
+    fn read_uncached(&mut self, file: &File, stat: &rustix::fs::Stat) -> Result<TrackTags, String> {
+        let identity = Identity::from_stat(stat).map_err(|error| error.to_string())?;
+        self.parse(file, identity, &mut HelperMetadataReader)
+    }
+
     fn read(&mut self, file: &File) -> Result<TrackTags, String> {
         self.read_with(file, &mut HelperMetadataReader)
     }
@@ -337,7 +363,7 @@ fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<usize>
 mod tests {
     use std::fs;
     use std::os::fd::AsFd;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     use super::*;
 
@@ -657,6 +683,26 @@ mod tests {
                 .is_symlink()
         );
         assert_eq!(fs::read(sentinel).expect("sentinel remains"), b"unchanged");
+    }
+
+    #[test]
+    fn compatible_parser_revisions_reuse_existing_records() {
+        let (_temp, _root, file) = root();
+        let mut bytes = b"suzumushi-metadata-v1-1.4.4\n".to_vec();
+        let record = Record {
+            identity: Identity::read(&file).expect("identity"),
+            tags: TrackTags {
+                title: Some("saved".into()),
+                ..TrackTags::default()
+            },
+        };
+        serde_json::to_writer(&mut bytes, &record).expect("serialize record");
+        bytes.push(b'\n');
+        let mut cache =
+            CachedMetadataReader::read_records(bytes.as_slice()).expect("compatible cache");
+        let stat = rustix::fs::fstat(&file).expect("scanner snapshot");
+        assert_eq!(cache.cached_at(&file, &stat), Some(record.tags));
+        assert!(CachedMetadataReader::read_records(&b"suzumushi-metadata-v1-1.4.3\n"[..]).is_err());
     }
 
     #[test]

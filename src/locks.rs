@@ -28,19 +28,12 @@ impl RootWriterLease {
     ///
     /// Returns an error for an unsafe root/lock file or an already held lease.
     pub fn acquire(root: &Path) -> AppResult<Self> {
-        let root_metadata = fs::symlink_metadata(root)
-            .map_err(|error| AppError::io("inspect root", root, error))?;
-        if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
-            return Err(AppError::Lock(
-                "root lock requires a real canonical directory".into(),
-            ));
-        }
-        let root_fd = rustix::fs::open(
-            root,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|error| AppError::io("open root", root, error.into()))?;
+        let root_fd = crate::paths::open_root(root).map_err(|error| match error {
+            rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP => {
+                AppError::Lock("root lock requires a real canonical directory".into())
+            }
+            _ => AppError::io("open root", root, error.into()),
+        })?;
         Self::acquire_from(&root_fd, root)
     }
 

@@ -533,38 +533,34 @@ impl AppState {
     }
 
     #[must_use]
-    pub(crate) fn session_identity(&self) -> Option<SessionIdentity> {
-        if self.queue.items().is_empty() {
-            return None;
+    pub(crate) fn session_checkpoint(&self) -> (Option<SessionIdentity>, Duration) {
+        let items = self.queue.items();
+        if items.is_empty() {
+            return (None, Duration::ZERO);
         }
-        let current_index = self
-            .current_queue_index()
-            .unwrap_or_else(|| self.queue.selection.min(self.queue.items().len() - 1));
-        Some(SessionIdentity {
+        // A removed track can keep playing. The selected replacement must
+        // start at zero rather than inherit the removed track's position.
+        let (current_index, position) = match self.current_queue_index() {
+            Some(index) => (index, self.playback.resume_position()),
+            None => (self.queue.selection.min(items.len() - 1), Duration::ZERO),
+        };
+        let identity = SessionIdentity {
             queue_generation: self.queue.generation(),
             current_index,
-            current_instance_id: self.queue.items()[current_index].instance_id,
-        })
-    }
-
-    /// The position a resumed session would start from.
-    #[must_use]
-    pub(crate) fn session_position(&self) -> Duration {
-        self.session_identity()
-            .zip(self.current_queue_index())
-            .filter(|(identity, index)| identity.current_index == *index)
-            .map_or(Duration::ZERO, |_| self.playback.resume_position())
+            current_instance_id: items[current_index].instance_id,
+        };
+        (Some(identity), position)
     }
 
     pub(crate) fn session_snapshot(&self) -> Option<crate::state::SessionSnapshot> {
-        let identity = self.session_identity()?;
+        let (identity, position) = self.session_checkpoint();
+        let identity = identity?;
         let queue_entry_ids = self
             .queue
             .items()
             .iter()
             .map(|item| item.entry_id.0)
             .collect();
-        let position = self.session_position();
         Some(crate::state::SessionSnapshot::new(
             queue_entry_ids,
             identity.current_index,

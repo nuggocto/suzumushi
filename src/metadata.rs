@@ -40,6 +40,24 @@ pub trait MetadataReader {
         None
     }
 
+    /// Looks up tags using the scanner's snapshot of this descriptor.
+    fn cached_at(&mut self, file: &File, _stat: &rustix::fs::Stat) -> Option<TrackTags> {
+        self.cached(file)
+    }
+
+    /// Parses a cache miss after the scanner admits it to the parser budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same bounded diagnostic as [`Self::read`].
+    fn read_uncached(
+        &mut self,
+        file: &File,
+        _stat: &rustix::fs::Stat,
+    ) -> Result<TrackTags, String> {
+        self.read(file)
+    }
+
     /// Reads bounded tags from one already verified regular descriptor.
     ///
     /// # Errors
@@ -91,24 +109,35 @@ fn run_helper(mut command: Command, file: &File, timeout: Duration) -> AppResult
         .stdout
         .take()
         .ok_or_else(|| AppError::MetadataHelper("helper stdout is unavailable".into()))?;
-    let reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout
-            .take((MAX_HELPER_OUTPUT + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes)
-    });
+    let reader = thread::Builder::new()
+        .name("suzumushi-metadata-output".into())
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            stdout
+                .take((MAX_HELPER_OUTPUT + 1) as u64)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes)
+        });
+    let reader = match reader {
+        Ok(reader) => reader,
+        Err(error) => {
+            terminate_and_reap(&mut child, None)?;
+            return Err(AppError::MetadataHelper(format!(
+                "cannot start metadata output reader: {error}"
+            )));
+        }
+    };
 
     let status = match wait_for_exit(&mut child, timeout) {
         Ok(Some(status)) => status,
         Ok(None) => {
-            terminate_and_reap(&mut child, reader)?;
+            terminate_and_reap(&mut child, Some(reader))?;
             return Err(AppError::MetadataHelper(
                 "helper timed out and was killed and reaped".into(),
             ));
         }
         Err(error) => {
-            terminate_and_reap(&mut child, reader)?;
+            terminate_and_reap(&mut child, Some(reader))?;
             return Err(error);
         }
     };
@@ -193,18 +222,18 @@ fn wait_for_exit_with_sleep(child: &mut Child, timeout: Duration) -> AppResult<O
 
 fn terminate_and_reap(
     child: &mut Child,
-    reader: thread::JoinHandle<std::io::Result<Vec<u8>>>,
+    reader: Option<thread::JoinHandle<std::io::Result<Vec<u8>>>>,
 ) -> AppResult<()> {
     let kill_error = child
         .kill()
         .err()
         .filter(|error| error.kind() != std::io::ErrorKind::InvalidInput);
     let wait_error = child.wait().err();
-    let reader_error = match reader.join() {
+    let reader_error = reader.and_then(|reader| match reader.join() {
         Ok(Ok(_)) => None,
         Ok(Err(error)) => Some(format!("output cleanup failed: {error}")),
         Err(_) => Some("output cleanup thread panicked".into()),
-    };
+    });
     if kill_error.is_none() && wait_error.is_none() && reader_error.is_none() {
         return Ok(());
     }

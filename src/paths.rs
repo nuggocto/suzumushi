@@ -99,28 +99,38 @@ pub fn discover_root_from(
     Err(AppError::RootMissing)
 }
 
-fn validate_selected(path: &Path) -> AppResult<SelectedRoot> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| AppError::InvalidRoot {
-        path: path.to_path_buf(),
-        reason: error.to_string(),
-    })?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(AppError::InvalidRoot {
-            path: path.to_path_buf(),
-            reason: "the selected root must be a real directory, not a symlink".into(),
-        });
+/// Pin the parent and pass just the basename to NOFOLLOW. Linux otherwise
+/// resolves a final symlink as a directory for paths ending in "/" or "/.".
+pub(crate) fn open_root(path: &Path) -> rustix::io::Result<rustix::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut components = path.components();
+    let Some(std::path::Component::Normal(name)) = components.next_back() else {
+        // Preserve the usual meaning of "/", ".", ".." and an empty path.
+        return open(path, flags, Mode::empty());
+    };
+    let parent = components.as_path();
+    if parent.as_os_str().is_empty() {
+        return open(name, flags, Mode::empty());
     }
-    let root_fd = rustix::fs::open(
-        path,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(|error| AppError::InvalidRoot {
+    let directory = open(
+        parent,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    openat(directory, name, flags, Mode::empty())
+}
+
+fn validate_selected(path: &Path) -> AppResult<SelectedRoot> {
+    let root_fd = open_root(path).map_err(|error| AppError::InvalidRoot {
         path: path.to_path_buf(),
-        reason: error.to_string(),
+        reason: match error {
+            rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP => {
+                "the selected root must be a real directory, not a symlink".into()
+            }
+            _ => error.to_string(),
+        },
     })?;
     let audio_fd = rustix::fs::openat(
         &root_fd,

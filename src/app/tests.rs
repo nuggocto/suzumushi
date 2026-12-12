@@ -1133,6 +1133,35 @@ fn stop_sent_before_acknowledgement_is_not_overridden() {
 }
 
 #[test]
+fn explicit_stop_rewinds_the_final_checkpoint_even_without_a_worker_reply() {
+    for (failed, stop, expected_ms) in [(false, false, 30_000), (false, true, 0), (true, true, 0)] {
+        let mut app = app_playing_three_distinct_tracks();
+        app.audio_position(AudioPosition {
+            generation: 1,
+            timeline_revision: 2,
+            position: Duration::from_secs(30),
+            duration: Some(Duration::from_secs(90)),
+        });
+        if failed {
+            app.audio_event(AudioEvent::Failed {
+                generation: 1,
+                message: "output lost".into(),
+            });
+        }
+        if stop {
+            app.apply(AppAction::Stop);
+        }
+        app.apply(AppAction::Quit);
+        app.session_stopped();
+        assert_eq!(
+            app.session_snapshot().expect("queue").position_ms,
+            expected_ms,
+            "failed={failed} stop={stop}"
+        );
+    }
+}
+
+#[test]
 fn seek_after_unacknowledged_stop_is_rejected() {
     let mut app = app_playing_three_distinct_tracks();
     app.audio_position(AudioPosition {
@@ -1534,6 +1563,25 @@ fn saved_session_restores_available_queue_entries_at_position() {
             && position == Duration::from_millis(123_400)
             && settings == crate::audio::PlaybackSettings::default()
     ));
+}
+
+#[test]
+fn the_selected_replacement_does_not_inherit_removed_audio_position() {
+    let mut app = app_playing_three_distinct_tracks();
+    app.audio_position(AudioPosition {
+        generation: 1,
+        timeline_revision: 2,
+        position: Duration::from_secs(30),
+        duration: Some(Duration::from_secs(90)),
+    });
+    app.focus = Focus::Queue;
+    app.queue.selection = 0;
+    app.apply(AppAction::QueueRemove);
+    app.queue.selection = 1;
+    let snapshot = app.session_snapshot().expect("remaining queue");
+    assert_eq!(snapshot.current_index, 1);
+    assert_eq!(snapshot.position_ms, 0);
+    assert_eq!(app.playback_position(), Duration::from_secs(30));
 }
 
 #[test]

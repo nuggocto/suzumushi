@@ -749,10 +749,7 @@ fn decode_source<S: MediaSource + 'static>(
     let track_id = track.id;
     let time_base = track.time_base;
     let duration = track_duration(track)?;
-    let position = duration.map_or(position, |duration| position.min(duration));
-    if position > MAX_TRACK_DURATION {
-        return Err("requested playback position is longer than one year".into());
-    }
+    let position = initial_position(position, duration)?;
     let seeked_to = if position.is_zero() {
         None
     } else {
@@ -879,6 +876,18 @@ fn seek_sample_offset(
     skip_frames
         .checked_mul(usize::from(format.channels))
         .ok_or_else(|| "seek discard sample count overflow".to_owned())
+}
+
+// A replacement file can be shorter than its saved resume position.
+// The worker handles explicit seeks to a known end before opening a decoder.
+fn initial_position(position: Duration, duration: Option<Duration>) -> Result<Duration, String> {
+    if duration.is_some_and(|end| position >= end) {
+        Ok(Duration::ZERO)
+    } else if position > MAX_TRACK_DURATION {
+        Err("requested playback position is longer than one year".into())
+    } else {
+        Ok(position)
+    }
 }
 
 fn seek_source(
@@ -1246,6 +1255,30 @@ mod tests {
                     .is_some_and(|duration| duration > Duration::ZERO)
             );
             assert_eq!(sink.position, Duration::ZERO);
+        }
+    }
+
+    #[test]
+    fn stale_resume_positions_start_at_the_beginning_of_replacement_audio() {
+        for bytes in [
+            include_bytes!("../../tests/fixtures/audio/tone.flac").as_slice(),
+            include_bytes!("../../tests/fixtures/audio/tone.mp3").as_slice(),
+            include_bytes!("../../tests/fixtures/audio/tone.ogg").as_slice(),
+            include_bytes!("../../tests/fixtures/audio/tone.wav").as_slice(),
+        ] {
+            let mut original = CollectSink::default();
+            decode_source(Cursor::new(bytes), &mut original, None, Duration::ZERO)
+                .expect("decode from start");
+            for position in [
+                original.duration.expect("known duration"),
+                Duration::from_secs(30),
+            ] {
+                let mut resumed = CollectSink::default();
+                decode_source(Cursor::new(bytes), &mut resumed, None, position)
+                    .expect("resume shorter replacement");
+                assert_eq!(resumed.position, Duration::ZERO);
+                assert_eq!(resumed.samples, original.samples);
+            }
         }
     }
 

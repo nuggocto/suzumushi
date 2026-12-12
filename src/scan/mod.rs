@@ -223,13 +223,9 @@ pub fn scan_with_components(
     reader: &mut dyn metadata::MetadataReader,
     observer: &mut dyn ScanObserver,
 ) -> AppResult<ScanIndex> {
-    let root_file = rustix::fs::open(
-        root,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map(File::from)
-    .map_err(|error| AppError::io("open scan root", root, error.into()))?;
+    let root_file = crate::paths::open_root(root)
+        .map(File::from)
+        .map_err(|error| AppError::io("open scan root", root, error.into()))?;
     scan_with_components_from(
         &root_file, root, config, generation, options, reader, observer,
     )
@@ -716,7 +712,7 @@ impl<'a> Scanner<'a> {
         {
             asset_index
         } else {
-            let tags = self.read_tags(&file, &child);
+            let tags = self.read_tags(&file, &stat, &child);
             self.account_index(retained_asset_bytes(tag_bytes(&tags)), &child);
             if self.progress.is_stopped() {
                 return Ok(());
@@ -769,8 +765,8 @@ impl<'a> Scanner<'a> {
         Ok(())
     }
 
-    fn read_tags(&mut self, file: &File, path: &Path) -> TrackTags {
-        if let Some(tags) = self.reader.cached(file) {
+    fn read_tags(&mut self, file: &File, stat: &rustix::fs::Stat, path: &Path) -> TrackTags {
+        if let Some(tags) = self.reader.cached_at(file, stat) {
             return self.validate_tags(Ok(tags), path);
         }
         if self.metadata_elapsed >= self.options.metadata_time_budget {
@@ -794,7 +790,7 @@ impl<'a> Scanner<'a> {
             return TrackTags::default();
         }
         let started = Instant::now();
-        let parsed = self.reader.read(file);
+        let parsed = self.reader.read_uncached(file, stat);
         self.metadata_elapsed = self.metadata_elapsed.saturating_add(started.elapsed());
         self.release_open_slots(2);
         self.validate_tags(parsed, path)

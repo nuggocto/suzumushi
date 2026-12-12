@@ -100,7 +100,11 @@ impl PlaybackState {
     }
 
     pub(super) fn resume_position(&self) -> Duration {
-        if self.finished || self.duration.is_some_and(|end| self.position >= end) {
+        // Stop rewinds immediately, even when quitting before the worker replies.
+        if self.request == PlaybackRequest::Stop
+            || self.finished
+            || self.duration.is_some_and(|end| self.position >= end)
+        {
             Duration::ZERO
         } else {
             self.position
@@ -271,12 +275,9 @@ impl AppState {
                     None
                 } else {
                     let index = self.queue.selection.min(self.queue.items().len() - 1);
-                    // A requested stop rewinds, even before the worker acknowledges it.
                     let position = self
                         .current_queue_index()
-                        .filter(|current| {
-                            *current == index && self.playback.request != PlaybackRequest::Stop
-                        })
+                        .filter(|current| *current == index)
                         .map_or(Duration::ZERO, |_| self.playback.resume_position());
                     self.start_new_shuffle_round(index, position)
                 }
@@ -308,6 +309,7 @@ impl AppState {
             return None;
         }
         if self.playback.status == PlaybackStatus::Error {
+            self.playback.position = Duration::ZERO;
             self.playback.status = PlaybackStatus::Stopped;
             self.playback.seek_target = None;
             self.playback.format = None;
