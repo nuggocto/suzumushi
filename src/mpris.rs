@@ -509,7 +509,9 @@ impl PlayerInterface {
         self.with_state(|state| playback_status_label(state.playback_status))
     }
 
-    #[zbus(property)]
+    // Setters for LoopStatus, Shuffle and Volume only queue requests. Disable
+    // automatic getter echoes. emit_changes publishes the applied values.
+    #[zbus(property(emits_changed_signal = "false"))]
     fn loop_status(&self) -> zbus::fdo::Result<&'static str> {
         self.with_state(|state| loop_status_label(state.repeat))
     }
@@ -548,7 +550,7 @@ impl PlayerInterface {
         }
     }
 
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "false"))]
     fn shuffle(&self) -> zbus::fdo::Result<bool> {
         self.with_state(|state| state.shuffle)
     }
@@ -563,7 +565,7 @@ impl PlayerInterface {
         self.with_state(metadata_from_projection)
     }
 
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "false"))]
     fn volume(&self) -> zbus::fdo::Result<f64> {
         self.with_state(|state| f64::from(state.volume_percent) / 100.0)
     }
@@ -981,16 +983,22 @@ mod tests {
             )
             .await
             .expect("pause over D-Bus while the worker has no updates");
-        connection
-            .call_method(
-                None::<&str>,
-                super::OBJECT_PATH,
-                Some("org.freedesktop.DBus.Properties"),
-                "Set",
-                &(super::PLAYER_INTERFACE, "Volume", zbus::Variant::from(0.4)),
-            )
-            .await
-            .expect("set volume over D-Bus");
+        for (name, value) in [
+            ("Volume", zbus::Variant::from(0.4)),
+            ("Shuffle", zbus::Variant::from(true)),
+            ("LoopStatus", zbus::Variant::from("Track")),
+        ] {
+            connection
+                .call_method(
+                    None::<&str>,
+                    super::OBJECT_PATH,
+                    Some("org.freedesktop.DBus.Properties"),
+                    "Set",
+                    &(super::PLAYER_INTERFACE, name, value),
+                )
+                .await
+                .expect("set property over D-Bus");
+        }
 
         let mut changed = false;
         let mut seeked = false;
@@ -1007,8 +1015,15 @@ mod tests {
                         HashMap<String, OwnedVariant>,
                         Vec<String>,
                     ) = message.body().deserialize().expect("property signal");
-                    changed |= interface == super::PLAYER_INTERFACE
-                        && properties.get("Volume") == Some(&OwnedVariant::from(0.4));
+                    assert_eq!(interface, super::PLAYER_INTERFACE);
+                    assert!(!changed, "only one applied projection should be published");
+                    assert_eq!(properties.get("Volume"), Some(&OwnedVariant::from(0.4)));
+                    assert_eq!(properties.get("Shuffle"), Some(&OwnedVariant::from(true)));
+                    assert_eq!(
+                        <&str>::try_from(&properties["LoopStatus"]).unwrap(),
+                        "Track"
+                    );
+                    changed = true;
                 }
                 Some("Seeked") => {
                     let position: i64 = message.body().deserialize().expect("seek signal");
@@ -1050,7 +1065,18 @@ mod tests {
                 .expect("volume action"),
             AppAction::SetVolume(40)
         );
+        for action in [AppAction::SetShuffle(true), AppAction::RepeatOne] {
+            assert_eq!(
+                runtime
+                    .actions
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("property action"),
+                action
+            );
+        }
         let mut updated = projection();
+        updated.shuffle = true;
+        updated.repeat = RepeatMode::One;
         updated.volume_percent = 40;
         updated.position = Duration::from_secs(9);
         updated.seek_revision = 1;
