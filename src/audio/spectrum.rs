@@ -111,6 +111,21 @@ struct BandState {
     displayed: f64,
 }
 
+// Keep the fused rounding on every CPU. On capable x86-64 machines, inline
+// hardware FMA across the entire bank instead of calling fma per operation.
+#[multiversion::multiversion(targets("x86_64+avx+fma"))]
+fn filter_sample(bands: &mut [BandState], channel_index: usize, sample: f64) {
+    for band in bands {
+        let channel = &mut band.channels[channel_index];
+        let filtered = band.input_gain.mul_add(sample, channel.delay_one);
+        channel.delay_one = (-band.feedback_one).mul_add(filtered, channel.delay_two);
+        channel.delay_two = band
+            .delayed_input_gain
+            .mul_add(sample, -band.feedback_two * filtered);
+        channel.energy = filtered.mul_add(filtered, channel.energy);
+    }
+}
+
 pub(super) struct SpectrumAnalyzer {
     bands: [BandState; SPECTRUM_BANDS],
     reference_db: f64,
@@ -121,6 +136,8 @@ pub(super) struct SpectrumAnalyzer {
 
 impl SpectrumAnalyzer {
     pub(super) fn new(sample_rate: u32, channels: u16) -> Self {
+        // Resolve CPU dispatch before the audio callback starts.
+        filter_sample(&mut [], 0, 0.0);
         let sample_rate = f64::from(sample_rate);
         let maximum = (sample_rate * NYQUIST_MARGIN).min(MAX_FREQUENCY_HZ);
         let steps = f64::from(u8::try_from(SPECTRUM_BANDS - 1).expect("bands fit u8"));
@@ -153,16 +170,7 @@ impl SpectrumAnalyzer {
     pub(super) fn push_interleaved(&mut self, sample: f32) -> Option<AudioSpectrum> {
         let analyzed_channels = self.channels.min(2);
         if self.channel_index < analyzed_channels {
-            for band in &mut self.bands {
-                let channel = &mut band.channels[self.channel_index];
-                let sample = f64::from(sample);
-                let filtered = band.input_gain.mul_add(sample, channel.delay_one);
-                channel.delay_one = (-band.feedback_one).mul_add(filtered, channel.delay_two);
-                channel.delay_two = band
-                    .delayed_input_gain
-                    .mul_add(sample, -band.feedback_two * filtered);
-                channel.energy = filtered.mul_add(filtered, channel.energy);
-            }
+            filter_sample(&mut self.bands, self.channel_index, f64::from(sample));
         }
         self.channel_index += 1;
         if self.channel_index < self.channels {
