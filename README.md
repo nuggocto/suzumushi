@@ -187,9 +187,8 @@ player at once. The next launch uses the last saved Queue, track, and position.
 During playback, the player saves a moving position about every five seconds.
 A recent seek can leave a larger gap between the saved and current positions.
 
-Closing the window works through the terminal's hangup signal. A player started
-without the window as its controlling terminal, for example under `setsid`,
-never receives it, so quit that player with `q` before you close the window.
+Closing a detached terminal (for example under `setsid`) also ends the
+player, even when the terminal sends no hangup signal.
 
 Search checks metadata, filenames, and paths. Pressing `Enter` queues the
 selected result. Pressing `Enter` on a playlist adds all of its tracks as one

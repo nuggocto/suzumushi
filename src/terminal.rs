@@ -134,20 +134,24 @@ fn run_terminal_session(
     let mut terminal = Terminal::new(CrosstermBackend::new(presence.output(io::stdout())))
         .map_err(|error| AppError::io("create terminal", "terminal", error))?;
 
-    let loop_result = run_event_loop(
-        &mut terminal,
-        &termination,
-        &presence,
-        palette,
-        EventLoopParts {
-            root,
-            app,
-            audio,
-            mpris,
-            state_store,
-            state_sync,
-        },
-    );
+    let loop_result = std::thread::scope(|scope| {
+        let _stop = watch_hangup(scope)
+            .map_err(|error| AppError::io("watch terminal hangup", "terminal", error))?;
+        run_event_loop(
+            &mut terminal,
+            &termination,
+            &presence,
+            palette,
+            EventLoopParts {
+                root,
+                app,
+                audio,
+                mpris,
+                state_store,
+                state_sync,
+            },
+        )
+    });
 
     // Once the terminal is gone these writes are discarded, so Ratatui's
     // destructor finds the cursor shown and never reports a failure.
@@ -157,6 +161,43 @@ fn run_terminal_session(
     drop(terminal);
     let restore_result = guard.restore();
     combine_results(loop_result, combine_results(cursor_result, restore_result))
+}
+
+/// Crossterm 0.29 can loop inside a read after EOF. A detached terminal
+/// sends no SIGHUP, so watch the same input independently. Empty interest
+/// masks let poll sleep through keys and frames and wake only on disconnect.
+/// Dropping the returned socket cancels the scoped thread on normal exit.
+fn watch_hangup<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+) -> io::Result<std::os::unix::net::UnixStream> {
+    use std::io::IsTerminal;
+    use std::os::fd::AsFd;
+    use std::os::unix::net::UnixStream;
+
+    use rustix::event::{PollFd, PollFlags, poll};
+
+    let tty = if io::stdin().is_terminal() {
+        io::stdin().as_fd().try_clone_to_owned()?
+    } else {
+        std::fs::File::open("/dev/tty")?.into()
+    };
+    let (stop, cancelled) = UnixStream::pair()?;
+    std::thread::Builder::new()
+        .name("suzumushi-hangup".into())
+        .spawn_scoped(scope, move || {
+            let mut fds = [
+                PollFd::new(&tty, PollFlags::empty()),
+                PollFd::new(&cancelled, PollFlags::empty()),
+            ];
+            while poll(&mut fds, None) == Err(rustix::io::Errno::INTR) {}
+            if fds[1].revents().is_empty() && fds[0].revents().contains(PollFlags::HUP) {
+                // Match a controlling terminal, including when HUP was inherited ignored.
+                let _ = signal_hook::low_level::emulate_default_handler(
+                    signal_hook::consts::signal::SIGHUP,
+                );
+            }
+        })?;
+    Ok(stop)
 }
 
 /// What the event loop borrows from the session.

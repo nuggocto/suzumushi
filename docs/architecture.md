@@ -110,10 +110,11 @@ releases the root lock, and the helpers die with their parent.
 Handling `SIGHUP` would put the loop back in crossterm 0.29's input reader,
 which retries a hung-up terminal forever (crossterm-rs/crossterm#1067).
 
-A player whose pty is not its controlling terminal receives no `SIGHUP` when
-the window closes and can still get stuck in that reader.
-One `SIGTERM` then only sets the flag, which the stuck loop never reads, so it
-takes a second one.
+A detached terminal can close without sending `SIGHUP`. A scoped thread
+blocks in `poll` on the terminal input and a cancellation socket, with no timer
+or interest in ordinary input. A hangup triggers the default hangup action
+even if the main thread is stuck inside the reader. Leaving the event loop
+closes the socket and joins the watcher before terminal restoration.
 
 At system shutdown, systemd may stop the terminal emulator while the player is
 still drawing or restoring the terminal. A write that fails with `EIO` or

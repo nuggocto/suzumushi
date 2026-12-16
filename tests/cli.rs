@@ -675,12 +675,23 @@ fn sigterm_restores_terminal_modes_and_saves_session() {
     assert_eq!(saved["queue_entry_ids"].as_array().map(Vec::len), Some(1));
 }
 
-/// Closing the terminal window closes the pty master: the kernel hangs up the
-/// slave and sends `SIGHUP` to the foreground process group. The test sends
-/// that signal itself, because the pty is not the child's controlling
-/// terminal. `SIGHUP` keeps its default action, so the player ends at once
-/// instead of returning to an input reader that cannot see the hangup, and
-/// what it already checkpointed stays on disk.
+/// No controlling terminal and no signal. Crossterm can spin inside poll
+/// after the master closes, so a flag checked by the event loop is not enough.
+#[test]
+fn detached_terminal_hangup_releases_the_root_without_a_signal() {
+    let fixture = Fixture::new();
+    fixture.add_tagged_track("night.mp3");
+    let (mut master, mut child) = fixture.spawn_terminal();
+    read_pty_until(&mut master, &mut child, b"Night Song");
+    // Let the player enter its input wait before taking the terminal away.
+    std::thread::sleep(Duration::from_millis(25));
+    drop(master);
+    wait_for_exit(&mut child, Duration::from_secs(2));
+    suzumushi::locks::RootWriterLease::acquire(&fixture.root)
+        .expect("a closed terminal must not keep the library locked");
+}
+
+/// A controlling terminal normally sends SIGHUP to the foreground group.
 #[test]
 fn closing_the_terminal_ends_the_player_and_keeps_its_session() {
     use std::os::unix::process::ExitStatusExt as _;
@@ -695,7 +706,6 @@ fn closing_the_terminal_ends_the_player_and_keeps_its_session() {
 
     let raw_pid = i32::try_from(child.id()).expect("child PID fits i32");
     let pid = Pid::from_raw(raw_pid).expect("child PID is positive");
-    drop(master);
     kill_process(pid, Signal::HUP).expect("deliver the terminal hangup");
     let status = wait_for_exit(&mut child, Duration::from_secs(3));
 
