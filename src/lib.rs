@@ -95,70 +95,23 @@ mod tests {
 
     #[test]
     fn helper_rlimits_never_raise_inherited_soft_or_hard_limits() {
-        assert_eq!(
-            clamp_rlimit(
-                Rlimit {
-                    current: None,
-                    maximum: None,
-                },
+        let limit = |current, maximum| Rlimit { current, maximum };
+        for (inherited, ceiling, expected) in [
+            (limit(None, None), 600, limit(Some(600), Some(600))),
+            (
+                limit(Some(300), Some(300)),
                 600,
+                limit(Some(300), Some(300)),
             ),
-            Rlimit {
-                current: Some(600),
-                maximum: Some(600),
-            }
-        );
-        assert_eq!(
-            clamp_rlimit(
-                Rlimit {
-                    current: Some(300),
-                    maximum: Some(300),
-                },
+            (limit(Some(10), None), 600, limit(Some(10), Some(600))),
+            (
+                limit(Some(1_000), Some(2_000)),
                 600,
+                limit(Some(600), Some(600)),
             ),
-            Rlimit {
-                current: Some(300),
-                maximum: Some(300),
-            }
-        );
-        assert_eq!(
-            clamp_rlimit(
-                Rlimit {
-                    current: Some(10),
-                    maximum: None,
-                },
-                600,
-            ),
-            Rlimit {
-                current: Some(10),
-                maximum: Some(600),
-            }
-        );
-        assert_eq!(
-            clamp_rlimit(
-                Rlimit {
-                    current: Some(1_000),
-                    maximum: Some(2_000),
-                },
-                600,
-            ),
-            Rlimit {
-                current: Some(600),
-                maximum: Some(600),
-            }
-        );
-        assert_eq!(
-            clamp_rlimit(
-                Rlimit {
-                    current: Some(10),
-                    maximum: Some(100),
-                },
-                0,
-            ),
-            Rlimit {
-                current: Some(0),
-                maximum: Some(0),
-            }
-        );
+            (limit(Some(10), Some(100)), 0, limit(Some(0), Some(0))),
+        ] {
+            assert_eq!(clamp_rlimit(inherited, ceiling), expected);
+        }
     }
 }

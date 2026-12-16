@@ -11,6 +11,7 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 
 use super::palette::{ColorDepth, Palette};
+use super::{BRAILLE_DOTS, dots_f32};
 use crate::app::PlaybackStatus;
 
 /// The widest rail; a timeline centers anything narrower.
@@ -137,22 +138,6 @@ fn light_mood(
         let color = palette.head(palette.gradient(place));
         (color, 0.15f32.mul_add(wave(BREATH_HZ), 0.85))
     }
-}
-
-/// The eight dots of a braille cell: column, row, and code-point bit.
-const BRAILLE_DOTS: [(usize, usize, u8); 8] = [
-    (0, 0, 0x01),
-    (0, 1, 0x02),
-    (0, 2, 0x04),
-    (1, 0, 0x08),
-    (1, 1, 0x10),
-    (1, 2, 0x20),
-    (0, 3, 0x40),
-    (1, 3, 0x80),
-];
-
-fn dots_f32(value: usize) -> f32 {
-    u16::try_from(value).map_or(f32::from(u16::MAX), f32::from)
 }
 
 #[cfg(test)]

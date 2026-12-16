@@ -141,19 +141,16 @@ pub fn is_supported_audio_extension(path: &Path) -> bool {
 /// Classifies an audio-root-relative path without touching the filesystem.
 #[must_use]
 pub fn classify_relative_path(path: &Path) -> PathClass {
-    let components: Vec<&OsStr> = path
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(value) => Some(value),
-            _ => None,
-        })
-        .collect();
     if !is_supported_audio_extension(path) {
         return PathClass::Other;
     }
-    match components.as_slice() {
-        [first, ..] if first.as_bytes() == b"library" => PathClass::LibraryAudio,
-        [first, _, _, ..] if first.as_bytes() == b"playlists" => PathClass::PlaylistAudio,
+    let mut components = path.components().filter_map(|component| match component {
+        Component::Normal(value) => Some(value.as_bytes()),
+        _ => None,
+    });
+    match components.next() {
+        Some(b"library") => PathClass::LibraryAudio,
+        Some(b"playlists") if components.nth(1).is_some() => PathClass::PlaylistAudio,
         _ => PathClass::Other,
     }
 }
@@ -418,7 +415,7 @@ impl<'a> Scanner<'a> {
             };
             match FileType::from_raw_mode(stat.st_mode) {
                 FileType::Directory => self.directory_entry(&fd, &name, child, depth + 1)?,
-                FileType::RegularFile => self.regular_entry(&fd, &name, child, false)?,
+                FileType::RegularFile => self.regular_entry(&fd, &name, child)?,
                 FileType::Symlink => self.symlink_entry(&fd, &name, child)?,
                 _ => self.warn(
                     ScanWarningCode::NonRegularTarget,
@@ -506,7 +503,6 @@ impl<'a> Scanner<'a> {
         parent: Fd,
         name: &OsStr,
         child: PathBuf,
-        symlink: bool,
     ) -> AppResult<()> {
         match classify_relative_path(&child) {
             PathClass::LibraryAudio | PathClass::PlaylistAudio => {
@@ -523,7 +519,7 @@ impl<'a> Scanner<'a> {
                     Mode::empty(),
                 );
                 let result = match opened {
-                    Ok(fd) => self.accept_media(File::from(fd), child, symlink),
+                    Ok(fd) => self.accept_media(File::from(fd), child, false),
                     Err(error) => {
                         self.warn(
                             ScanWarningCode::EntryRead,
@@ -752,7 +748,7 @@ impl<'a> Scanner<'a> {
         self.entries.push(TrackEntry {
             id,
             asset_index,
-            display_path: child.clone(),
+            display_path: child,
             source,
             search,
         });

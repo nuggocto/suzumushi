@@ -327,33 +327,27 @@ fn common_folder_count(
     right_folders: usize,
     skipped_components: usize,
 ) -> usize {
-    let mut common = 0;
-    let limit = left_folders.min(right_folders);
-    while common < limit
-        && normal_component(left, skipped_components + common)
-            == normal_component(right, skipped_components + common)
-    {
-        common += 1;
-    }
-    common
+    normal_components(left)
+        .zip(normal_components(right))
+        .skip(skipped_components)
+        .take(left_folders.min(right_folders))
+        .take_while(|(a, b)| a == b)
+        .count()
+}
+
+fn normal_components(path: &Path) -> impl Iterator<Item = &OsStr> {
+    path.components().filter_map(|component| match component {
+        Component::Normal(value) => Some(value),
+        _ => None,
+    })
 }
 
 pub(crate) fn normal_component(path: &Path, index: usize) -> Option<&OsStr> {
-    path.components()
-        .filter_map(|component| match component {
-            Component::Normal(value) => Some(value),
-            Component::Prefix(_)
-            | Component::RootDir
-            | Component::CurDir
-            | Component::ParentDir => None,
-        })
-        .nth(index)
+    normal_components(path).nth(index)
 }
 
 fn normal_component_count(path: &Path) -> usize {
-    path.components()
-        .filter(|component| matches!(component, Component::Normal(_)))
-        .count()
+    normal_components(path).count()
 }
 
 fn entry_playlist(entry: &TrackEntry) -> Option<PlaylistId> {

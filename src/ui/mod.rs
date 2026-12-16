@@ -29,6 +29,22 @@ const MIN_WIDTH: u16 = 80;
 const MIN_HEIGHT: u16 = 24;
 const MAX_ROW_TEXT_BYTES: usize = 4_096;
 
+/// The eight dots of a braille cell: column, row, and code-point bit.
+const BRAILLE_DOTS: [(usize, usize, u8); 8] = [
+    (0, 0, 0x01),
+    (0, 1, 0x02),
+    (0, 2, 0x04),
+    (1, 0, 0x08),
+    (1, 1, 0x10),
+    (1, 2, 0x20),
+    (0, 3, 0x40),
+    (1, 3, 0x80),
+];
+
+fn dots_f32(value: usize) -> f32 {
+    u16::try_from(value).map_or(f32::from(u16::MAX), f32::from)
+}
+
 /// Draws the whole interface; the Player also advances the stage animation.
 pub fn render(frame: &mut Frame<'_>, app: &AppState, stage: &mut Stage, animation_time: Duration) {
     let area = frame.area();

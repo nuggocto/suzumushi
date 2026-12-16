@@ -359,6 +359,20 @@ impl StateSynchronizer {
         store: &mut crate::state::StateStore,
         now: Duration,
     ) -> AppResult<()> {
+        self.persist(app, store, Some(now))
+    }
+
+    fn flush(&mut self, app: &AppState, store: &mut crate::state::StateStore) -> AppResult<()> {
+        self.persist(app, store, None)
+    }
+
+    // Only the final flush bypasses position throttling.
+    fn persist(
+        &mut self,
+        app: &AppState,
+        store: &mut crate::state::StateStore,
+        now: Option<Duration>,
+    ) -> AppResult<()> {
         let checkpoint = app.session_checkpoint();
         let due = match self.mode {
             CheckpointMode::Preserved {
@@ -369,32 +383,17 @@ impl StateSynchronizer {
                 written,
                 last_write,
             } => {
-                written != checkpoint && now.saturating_sub(last_write) >= SESSION_POSITION_INTERVAL
+                written != checkpoint
+                    && now.is_none_or(|time| {
+                        time.saturating_sub(last_write) >= SESSION_POSITION_INTERVAL
+                    })
             }
         };
         if due {
             write_session(app, store)?;
             self.mode = CheckpointMode::Active {
                 written: checkpoint,
-                last_write: now,
-            };
-        }
-        Ok(())
-    }
-
-    fn flush(&mut self, app: &AppState, store: &mut crate::state::StateStore) -> AppResult<()> {
-        let checkpoint = app.session_checkpoint();
-        let due = match self.mode {
-            CheckpointMode::Preserved {
-                initial_queue_generation,
-            } => app.queue_generation() != initial_queue_generation,
-            CheckpointMode::Active { written, .. } => written != checkpoint,
-        };
-        if due {
-            write_session(app, store)?;
-            self.mode = CheckpointMode::Active {
-                written: checkpoint,
-                last_write: Duration::ZERO,
+                last_write: now.unwrap_or_default(),
             };
         }
         Ok(())

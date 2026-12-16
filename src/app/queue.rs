@@ -273,11 +273,7 @@ impl QueueState {
         }
         self.shuffle_order
             .extend(self.items.iter().map(|item| item.instance_id));
-        for right in (1..self.shuffle_order.len()).rev() {
-            let left = usize::try_from(self.next_random() % (right as u64 + 1))
-                .expect("shuffle index is bounded by usize");
-            self.shuffle_order.swap(left, right);
-        }
+        self.shuffle_suffix(0);
         if let Some(current) = current
             && let Some(position) = self
                 .shuffle_order
@@ -302,6 +298,10 @@ impl QueueState {
                 .iter()
                 .map(|item| item.instance_id),
         );
+        self.shuffle_suffix(suffix_start);
+    }
+
+    fn shuffle_suffix(&mut self, suffix_start: usize) {
         for right in (suffix_start.saturating_add(1)..self.shuffle_order.len()).rev() {
             let width = right - suffix_start + 1;
             let offset = usize::try_from(self.next_random() % width as u64)

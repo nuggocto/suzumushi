@@ -18,6 +18,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::palette::{self, Palette};
+use super::{BRAILLE_DOTS, dots_f32};
 use crate::app::{ColorMode, PlaybackStatus};
 use crate::audio::SPECTRUM_BANDS;
 use crate::config::{MEADOW_MAX_ROWS, STAGE_MAX_COLUMNS, STAGE_MAX_ROWS};
@@ -703,18 +704,6 @@ impl Firefly {
     }
 }
 
-/// The eight dots of a braille cell: column, row, and code-point bit.
-const BRAILLE_DOTS: [(usize, usize, u8); 8] = [
-    (0, 0, 0x01),
-    (0, 1, 0x02),
-    (0, 2, 0x04),
-    (1, 0, 0x08),
-    (1, 1, 0x10),
-    (1, 2, 0x20),
-    (0, 3, 0x40),
-    (1, 3, 0x80),
-];
-
 /// A full dot column alone is a stalk: draw it as a solid hairline, which
 /// braille would break into dots. Anything else is a braille pattern.
 fn cell_glyph(bits: u8) -> char {
@@ -835,11 +824,6 @@ fn unit(value: u64) -> f32 {
     #[allow(clippy::cast_precision_loss)]
     let unit = bits as f32 / 16_777_216.0;
     unit
-}
-
-/// Small counts and dot coordinates, far below f32's exact-integer range.
-fn dots_f32(value: usize) -> f32 {
-    u16::try_from(value).map_or(f32::from(u16::MAX), f32::from)
 }
 
 fn to_u16(value: usize) -> u16 {

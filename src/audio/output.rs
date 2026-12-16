@@ -654,21 +654,16 @@ fn select_output_config(
     ranges: impl Iterator<Item = SupportedStreamConfigRange>,
     sample_rate: u32,
 ) -> Option<OutputChoice> {
-    let usable: Vec<SupportedStreamConfigRange> = ranges
+    let chosen = ranges
         .filter(|range| {
             range.channels() > 0
                 && range.channels() <= MAX_OUTPUT_CHANNELS
                 && is_pcm_format(range.sample_format())
         })
-        .collect();
-    let chosen = usable
-        .iter()
-        .filter(|range| range.contains_rate(sample_rate))
-        .max_by(|left, right| left.cmp_default_heuristics(right))
-        .or_else(|| {
-            usable
-                .iter()
-                .max_by(|left, right| left.cmp_default_heuristics(right))
+        .max_by(|left, right| {
+            left.contains_rate(sample_rate)
+                .cmp(&right.contains_rate(sample_rate))
+                .then_with(|| left.cmp_default_heuristics(right))
         })?;
     let channels = chosen.channels();
     Some(OutputChoice {
