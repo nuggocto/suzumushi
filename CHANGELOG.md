@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.6] - 2026-12-16
+
+### Fixed
+
+- Closing a detached terminal now ends the player and releases the library
+  lock even when the terminal sends no `SIGHUP`. The input reader could
+  otherwise keep using a full CPU core after the window closed.
+- Desktop controls now report the applied volume, shuffle and repeat settings
+  without first sending their previous values.
+
+### Changed
+
+- The spectrum analyzer uses hardware fused multiply-add on compatible x86-64
+  CPUs and keeps the portable implementation for other machines.
+- Avoid extra path and audio configuration allocations. Share the shuffle,
+  session checkpoint and Braille rendering logic.
+
 ## [1.4.5] - 2026-12-12
 
 ### Fixed
