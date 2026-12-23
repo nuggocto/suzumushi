@@ -15,7 +15,10 @@ run = "cargo clippy --locked --workspace --all-targets -- -D warnings"
 [tasks.test]
 description = "Run the locked Rust test and doctest suite"
 env = { CARGO_BUILD_WARNINGS = "deny" }
-run = "cargo test --locked --workspace"
+run = [
+  "cargo test --locked --workspace",
+  "cargo test --locked --example demo-spectrum",
+]
 
 [tasks.msrv]
 description = "Verify the supported Rust 1.95.0 baseline"

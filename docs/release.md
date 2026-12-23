@@ -51,11 +51,12 @@ checks that both commands report the release version. Prerelease versions are
 marked as prereleases and are never selected as the latest stable release. The
 workflow refuses to overwrite existing archive or checksum files.
 
-suzumushi.org serves a byte-for-byte copy of the latest release's `install.sh`.
-After each release, copy it into the website's `public/install.sh`, then update
-the version and both checksums in its `src/data/site.ts`. Release links follow
-that version. The website build refuses an `install.sh` whose SHA-256, version,
-or archive checksum differs from `site.ts`.
+The website repository checks for a new stable release every three hours.
+Its **Sync stable player release** workflow verifies the published archive,
+checksums, and installer before committing the new version and assets to
+`shrek`. Run the workflow manually to sync sooner. If the installer changes
+beyond its version and archive hash, review the shell changes and update the
+website pins manually. See the [website README](https://github.com/nuggocto/suzumushi-front#release-sync).
 
 If only publication fails after the build job succeeds, download that run's
 named artifact, verify it locally, and publish those exact files from a clean
@@ -103,3 +104,16 @@ is only ever changed together with the archive it describes. The recipe includes
 the PipeWire runtime library the installed binary fails at exec with
 `error while loading shared libraries: libpipewire-0.3.so.0`. Confirm the list
 against `ldd` on the extracted release binary, and let `namcap` corroborate it.
+
+## Website demo audio
+
+With FFmpeg on PATH and the website checked out alongside this repository,
+run the following after changing the analyzer or demo tracks.
+
+```sh
+cargo run --locked --example demo-spectrum -- ../suzumushi-front/public/audio
+```
+
+Add `--check` before the directory to verify the spectra without writing files.
+Commit changed `.bin` files in the website repository. The generator is a
+development tool and is excluded from the player archive.
